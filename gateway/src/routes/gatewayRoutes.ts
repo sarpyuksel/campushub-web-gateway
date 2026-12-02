@@ -48,9 +48,12 @@ export async function registerGatewayRoutes(app: FastifyInstance) {
   });
 
   // Etkinlik Rotalari
-  app.get<{ Querystring: { clubId?: string } }>('/api/events', async (req, reply) => {
-    const query = req.query.clubId ? `?clubId=${encodeURIComponent(req.query.clubId)}` : '';
-    const res = await forwardRequest(config.services.clubEvent, `/events${query}`, 'GET');
+  app.get<{ Querystring: { clubId?: string; category?: string } }>('/api/events', async (req, reply) => {
+    const params = new URLSearchParams();
+    if (req.query.clubId) params.set('clubId', req.query.clubId);
+    if (req.query.category) params.set('category', req.query.category);
+    const qs = params.toString();
+    const res = await forwardRequest(config.services.clubEvent, `/events${qs ? `?${qs}` : ''}`, 'GET');
     return reply.status(res.status).send(res.data);
   });
 
@@ -102,6 +105,16 @@ export async function registerGatewayRoutes(app: FastifyInstance) {
   // Canli Akis Baslatma
   app.post('/api/stream/start', { preHandler: [verifyJwt] }, async (req, reply) => {
     const res = await forwardRequest(config.services.liveData, '/stream/start', 'POST', req.body, getAuthHeaders(req));
+    return reply.status(res.status).send(res.data);
+  });
+
+  app.get<{ Params: { id: string } }>('/api/clubs/:id/events', async (req, reply) => {
+    const res = await forwardRequest(config.services.clubEvent, `/clubs/${req.params.id}/events`, 'GET');
+    return reply.status(res.status).send(res.data);
+  });
+
+  app.post('/api/stream/stop', { preHandler: [verifyJwt] }, async (req, reply) => {
+    const res = await forwardRequest(config.services.liveData, '/stream/stop', 'POST', req.body, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 }

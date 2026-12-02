@@ -12,6 +12,9 @@ export async function verifyJwt(request: FastifyRequest, reply: FastifyReply) {
   try {
     await request.jwtVerify();
   } catch (err) {
+    // Sadece hata nedeni loglanir; token / Authorization header asla loglanmaz
+    const e = err as { code?: string; message?: string };
+    request.log.warn({ reason: e.code ?? 'UNKNOWN', detail: e.message }, 'JWT dogrulamasi basarisiz');
     return reply.status(401).send({
       error: 'UNAUTHORIZED',
       message: 'Geçersiz veya eksik JWT token.',
