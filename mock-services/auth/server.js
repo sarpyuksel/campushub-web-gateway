@@ -7,8 +7,8 @@ export function build() {
   const users = seed.map((u) => ({ ...u }));
   const toResponse = ({ id, name, email, role }) => ({ id, name, email, role }); // UserResponse
 
-  // POST /register  { name, email, password } -> UserResponse
-  app.post('/register', async (req, reply) => {
+  // POST /auth/register  { name, email, password } -> UserResponse
+  app.post('/auth/register', async (req, reply) => {
     const { name, email, password } = req.body || {};
     if (!name || !email || !password) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'name, email ve password gerekli' });
     if (users.some((u) => u.email === email)) return reply.code(409).send({ error: 'EMAIL_ALREADY_EXISTS', message: 'Bu e-posta zaten kayıtlı' });
@@ -17,12 +17,12 @@ export function build() {
     return reply.code(201).send(toResponse(user));
   });
 
-  // POST /login  { email, password } -> LoginResponse { token, userId }
-  app.post('/login', async (req, reply) => {
+  // POST /auth/login  { email, password } -> LoginResponse { token, userId }
+  app.post('/auth/login', async (req, reply) => {
     const { email, password } = req.body || {};
     const user = users.find((u) => u.email === email && u.password === password);
     if (!user) return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: 'E-posta veya şifre hatalı' });
-    return { token: signToken({ sub: user.id, name: user.name, role: user.role }), userId: user.id };
+    return { token: signToken({ sub: user.id, userId: user.id, name: user.name, role: user.role }), userId: user.id };
   });
 
   // GET /users/:id -> UserResponse (token gerekli)   |   GET /me -> UserResponse
