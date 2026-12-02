@@ -9,6 +9,7 @@ if (!jwtSecret) {
 export const config = {
   port: Number(process.env.PORT) || 8000,
   jwtSecret,
+  jwtAlgorithm: (process.env.JWT_ALGORITHM || 'HS512') as 'HS256' | 'HS384' | 'HS512',
   requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS) || 5000,
   services: {
     auth: process.env.AUTH_URL || 'http://localhost:4001',

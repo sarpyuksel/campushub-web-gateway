@@ -9,19 +9,20 @@ function getAuthHeaders(req: FastifyRequest): Record<string, string> {
 }
 
 export async function registerGatewayRoutes(app: FastifyInstance) {
-  // Auth Rotalari
+  // Auth Rotalari -> Grup 2 (sozlesme: /auth/register, /auth/login, /users/{id})
   app.post('/api/auth/register', async (req, reply) => {
-    const res = await forwardRequest(config.services.auth, '/register', 'POST', req.body);
+    const res = await forwardRequest(config.services.auth, '/auth/register', 'POST', req.body);
     return reply.status(res.status).send(res.data);
   });
 
   app.post('/api/auth/login', async (req, reply) => {
-    const res = await forwardRequest(config.services.auth, '/login', 'POST', req.body);
+    const res = await forwardRequest(config.services.auth, '/auth/login', 'POST', req.body);
     return reply.status(res.status).send(res.data);
   });
 
+  // Auth servisinde /me yok: token'daki userId ile /users/{id} cagrilir
   app.get('/api/auth/me', { preHandler: [verifyJwt] }, async (req, reply) => {
-    const res = await forwardRequest(config.services.auth, '/me', 'GET', undefined, getAuthHeaders(req));
+    const res = await forwardRequest(config.services.auth, `/users/${req.user.userId}`, 'GET', undefined, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 
@@ -65,18 +66,31 @@ export async function registerGatewayRoutes(app: FastifyInstance) {
 
   // Etkinlik Kayit Rotalari
   app.get<{ Querystring: { userId?: string } }>('/api/registrations', { preHandler: [verifyJwt] }, async (req, reply) => {
-    const query = req.query.userId ? `?userId=${encodeURIComponent(req.query.userId)}` : '';
-    const res = await forwardRequest(config.services.registration, `/registrations${query}`, 'GET', undefined, getAuthHeaders(req));
+    // userId verilmezse token sahibinin kayitlari; baskasininkini sadece SYSTEM_ADMIN gorebilir
+    const requested = req.query.userId !== undefined ? Number(req.query.userId) : req.user.userId;
+    if (!Number.isInteger(requested)) {
+      return reply.status(400).send({ error: 'BAD_REQUEST', message: 'userId sayı olmalıdır.' });
+    }
+    if (requested !== req.user.userId && req.user.role !== 'SYSTEM_ADMIN') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Başka bir kullanıcının kayıtları görüntülenemez.' });
+    }
+    const res = await forwardRequest(config.services.registration, `/registrations?userId=${requested}`, 'GET', undefined, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 
   app.get('/api/registrations/me', { preHandler: [verifyJwt] }, async (req, reply) => {
-    const res = await forwardRequest(config.services.registration, '/registrations/me', 'GET', undefined, getAuthHeaders(req));
+    const res = await forwardRequest(config.services.registration, `/registrations?userId=${req.user.userId}`, 'GET', undefined, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 
   app.post('/api/registrations', { preHandler: [verifyJwt] }, async (req, reply) => {
-    const res = await forwardRequest(config.services.registration, '/registrations', 'POST', req.body, getAuthHeaders(req));
+    const body = (req.body ?? {}) as { userId?: number; eventId?: number };
+    // Body'deki userId'ye guvenme: token'daki ile ayni olmali
+    if (body.userId !== undefined && Number(body.userId) !== req.user.userId) {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Başka bir kullanıcı adına kayıt yapılamaz.' });
+    }
+    const payload = { ...body, userId: req.user.userId };
+    const res = await forwardRequest(config.services.registration, '/registrations', 'POST', payload, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 

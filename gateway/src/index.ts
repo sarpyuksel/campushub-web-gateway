@@ -9,7 +9,11 @@ async function start() {
   const app = Fastify({ logger: true });
 
   await app.register(cors, { origin: true });
-  await app.register(jwt, { secret: config.jwtSecret });
+  await app.register(jwt, {
+    secret: config.jwtSecret,
+    sign: { algorithm: config.jwtAlgorithm },
+    verify: { algorithms: [config.jwtAlgorithm] },
+  });
 
   app.get('/health', async (): Promise<HealthResponse> => {
     return {
