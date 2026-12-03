@@ -98,7 +98,22 @@ export async function registerGatewayRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>('/api/registrations/:id', { preHandler: [verifyJwt] }, async (req, reply) => {
-    const res = await forwardRequest(config.services.registration, `/registrations/${req.params.id}`, 'DELETE', undefined, getAuthHeaders(req));
+    if (!/^[1-9]\d*$/.test(req.params.id)) {
+      return reply.status(400).send({ error: 'BAD_REQUEST', message: 'Kayıt id pozitif bir sayı olmalıdır.' });
+    }
+    const id = req.params.id;
+
+    // Registration Service kimlik dogrulamasi yapmiyor: kaydin sahibini once burada kontrol et
+    const existing = await forwardRequest<{ userId?: number }>(config.services.registration, `/registrations/${id}`, 'GET', undefined, getAuthHeaders(req));
+    if (existing.status !== 200) {
+      return reply.status(existing.status).send(existing.data);
+    }
+    const ownerId = Number((existing.data as { userId?: number }).userId);
+    if (ownerId !== req.user.userId && req.user.role !== 'SYSTEM_ADMIN') {
+      return reply.status(403).send({ error: 'FORBIDDEN', message: 'Başka bir kullanıcının kaydı iptal edilemez.' });
+    }
+
+    const res = await forwardRequest(config.services.registration, `/registrations/${id}`, 'DELETE', undefined, getAuthHeaders(req));
     return reply.status(res.status).send(res.data);
   });
 
