@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, WS_URL, getToken, saveToken, clearToken, setUnauthorizedHandler } from './api/client';
 
 const USER_KEY = 'campushub_user';
+const WS_RECONNECT_DELAY_MS = 3000;
 
 const ACTION_LABELS = {
   VIEW: 'Görüntüleme',
@@ -155,7 +156,7 @@ export default function App() {
 
   const wsRef = useRef(null);
   const recentTimestampsRef = useRef([]);
-  const [wsStatus, setWsStatus] = useState('Bağlı Değil');
+  const [wsStatus, setWsStatus] = useState('Bağlanıyor');
   const [isStreaming, setIsStreaming] = useState(false);
   const [liveStats, setLiveStats] = useState({
     total: 0,
@@ -334,103 +335,93 @@ export default function App() {
     }
   }
 
-  function connectLiveSocket(autoStart = true) {
-    if (!isAuthenticated) return;
+  // Canli veri: dashboard acikken VITE_WS_URL'e baglan, koparsa kisa bir beklemeyle yeniden baglan.
+  const liveActive = isAuthenticated && effectiveView === 'dashboard';
+  useEffect(() => {
+    if (!liveActive) return undefined;
 
-    if (
-      wsRef.current &&
-      (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
-    ) {
-      if (autoStart && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'start' }));
-        setIsStreaming(true);
-      }
-      return;
+    let stopped = false;
+    let retryTimer = null;
+
+    function connect() {
+      const socket = new WebSocket(WS_URL);
+      wsRef.current = socket;
+
+      socket.onopen = () => setWsStatus('Bağlı');
+
+      socket.onmessage = (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (!msg || !msg.action) return;
+
+        const now = Date.now();
+        recentTimestampsRef.current = [...recentTimestampsRef.current.filter((t) => now - t <= 1000), now];
+        const rateNow = recentTimestampsRef.current.length;
+
+        setLiveStats((prev) => ({
+          total: prev.total + 1,
+          VIEW: prev.VIEW + (msg.action === 'VIEW' ? 1 : 0),
+          CLICK: prev.CLICK + (msg.action === 'CLICK' ? 1 : 0),
+          REGISTER: prev.REGISTER + (msg.action === 'REGISTER' ? 1 : 0),
+          CANCEL: prev.CANCEL + (msg.action === 'CANCEL' ? 1 : 0),
+          eventsPerSec: rateNow,
+        }));
+
+        setLiveEvents((prev) => [
+          {
+            id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
+            timestamp: msg.timestamp || new Date().toISOString(),
+            userId: msg.userId,
+            eventId: msg.eventId,
+            action: msg.action,
+          },
+          ...prev.slice(0, 29),
+        ]);
+      };
+
+      socket.onclose = () => {
+        if (wsRef.current === socket) wsRef.current = null;
+        if (stopped) return;
+        setWsStatus(`Bağlantı koptu, ${WS_RECONNECT_DELAY_MS / 1000} sn sonra yeniden deneniyor`);
+        retryTimer = setTimeout(connect, WS_RECONNECT_DELAY_MS);
+      };
     }
 
-    setWsStatus('Bağlanıyor');
-    const socket = new WebSocket(WS_URL);
-    wsRef.current = socket;
+    connect();
 
-    socket.onopen = () => {
-      setWsStatus('Bağlı');
-      if (autoStart) {
-        socket.send(JSON.stringify({ type: 'start' }));
-        setIsStreaming(true);
-      }
+    return () => {
+      stopped = true;
+      clearTimeout(retryTimer);
+      wsRef.current?.close();
+      wsRef.current = null;
+      setWsStatus('Bağlanıyor'); // bir sonraki acilista dogru durumla baslasin
     };
+  }, [liveActive]);
 
-    socket.onmessage = (event) => {
-      let msg;
-      try {
-        msg = JSON.parse(event.data);
-      } catch {
-        return;
-      }
-      if (!msg || !msg.action) return;
-
-      const now = Date.now();
-      recentTimestampsRef.current = [...recentTimestampsRef.current.filter((t) => now - t <= 1000), now];
-      const rateNow = recentTimestampsRef.current.length;
-
-      setLiveStats((prev) => ({
-        total: prev.total + 1,
-        VIEW: prev.VIEW + (msg.action === 'VIEW' ? 1 : 0),
-        CLICK: prev.CLICK + (msg.action === 'CLICK' ? 1 : 0),
-        REGISTER: prev.REGISTER + (msg.action === 'REGISTER' ? 1 : 0),
-        CANCEL: prev.CANCEL + (msg.action === 'CANCEL' ? 1 : 0),
-        eventsPerSec: rateNow,
-      }));
-
-      setLiveEvents((prev) => [
-        {
-          id: `${now}-${Math.random().toString(36).slice(2, 7)}`,
-          timestamp: msg.timestamp || new Date().toISOString(),
-          userId: msg.userId,
-          eventId: msg.eventId,
-          action: msg.action,
-        },
-        ...prev.slice(0, 29),
-      ]);
-    };
-
-    socket.onerror = () => {
-      setWsStatus('Bağlı Değil');
-      setIsStreaming(false);
-    };
-
-    socket.onclose = () => {
-      setWsStatus('Bağlı Değil');
-      setIsStreaming(false);
-    };
-  }
-
-  function handleStartLiveStream() {
-    if (!isAuthenticated) {
-      setView('auth');
-      return;
-    }
+  // Akisi gateway uzerinden baslat/durdur (POST /api/stream/start|stop, token ile)
+  async function handleStartLiveStream() {
     setNotice(null);
-    if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
-      connectLiveSocket(true);
-      return;
-    }
-    if (wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'start' }));
+    try {
+      await api.startStream();
       setIsStreaming(true);
+    } catch (err) {
+      setFromError(err);
     }
   }
 
-  function handleStopLiveStream() {
-    if (!isAuthenticated) {
-      setView('auth');
-      return;
+  async function handleStopLiveStream() {
+    setNotice(null);
+    try {
+      await api.stopStream();
+      setIsStreaming(false);
+      setLiveStats((prev) => ({ ...prev, eventsPerSec: 0 }));
+    } catch (err) {
+      setFromError(err);
     }
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'stop' }));
-    }
-    setIsStreaming(false);
-    setLiveStats((prev) => ({ ...prev, eventsPerSec: 0 }));
   }
 
   function handleResetLiveStats() {
@@ -464,14 +455,6 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-    };
-  }, []);
-
   async function handleAuthSubmit(e) {
     e.preventDefault();
     setLoading(true);
@@ -498,12 +481,8 @@ export default function App() {
   }
 
   function handleLogout() {
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
+    // WebSocket, dashboard effect'inin temizligiyle kapanir
     setIsStreaming(false);
-    setWsStatus('Bağlı Değil');
 
     clearToken();
     localStorage.removeItem(USER_KEY);
