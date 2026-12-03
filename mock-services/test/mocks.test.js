@@ -5,6 +5,7 @@ import { build as event } from '../club-event/server.js';
 import { build as reg } from '../registration/server.js';
 import { build as live } from '../live-ws/server.js';
 import { signToken } from '../shared/common.js';
+import { daysFromNow } from '../shared/seed.js';
 import { WebSocket } from 'ws';
 
 const login = async (a) => (await a.inject({ method: 'POST', url: '/auth/login', payload: { email: 'test@campus.edu', password: '123456' } })).json();
@@ -40,8 +41,44 @@ test('club-event: alanlar tiplere uygun, 404', async () => {
   assert.equal(typeof list[0].startTime, 'string');
   assert.equal(typeof list[0].capacity, 'number');
   assert.equal((await e.inject('/events/999')).statusCode, 404);
-  const created = await e.inject({ method: 'POST', url: '/events', payload: { clubId: 1, title: 'T', description: 'D', startTime: '2026-12-01T10:00:00Z', capacity: 5 } });
+  const created = await e.inject({ method: 'POST', url: '/events', payload: { clubId: 1, title: 'T', description: 'D', startTime: daysFromNow(30, 10), capacity: 5 } });
   assert.equal(created.statusCode, 201);
+});
+
+test('seed: hazır etkinlikler hep gelecekte (+7, +14, +21 gün), etkinlik 3 dolu', async () => {
+  const list = (await event().inject('/events')).json();
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  for (const [i, days] of [7, 14, 21].entries()) {
+    const ev = list[i];
+    assert.match(ev.startTime, /^\d{4}-\d{2}-\d{2}T\d{2}:00:00Z$/);
+    const diffDays = (new Date(ev.startTime).getTime() - now) / day;
+    assert.ok(diffDays > days - 1 && diffDays < days + 1, `etkinlik ${ev.id}: ${diffDays.toFixed(2)} gün`);
+  }
+  // Etkinlik 3 dolu kalmali: ilk kayit EVENT_FULL
+  const h = { authorization: `Bearer ${signToken({ sub: 1, userId: 1 })}` };
+  const full = await reg().inject({ method: 'POST', url: '/registrations', headers: h, payload: { userId: 1, eventId: 3 } });
+  assert.equal(full.statusCode, 409);
+  assert.equal(full.json().error, 'EVENT_FULL');
+});
+
+test('seed: daysFromNow sabit bir andan doğru ISO tarihi üretir', () => {
+  assert.equal(daysFromNow(7, 10, new Date('2026-12-25T23:30:00Z')), '2027-01-01T10:00:00Z');
+});
+
+test('registration: GET /registrations/:id kayıt döner, yoksa 404, token yoksa 401', async () => {
+  const r = reg();
+  const h = { authorization: `Bearer ${signToken({ sub: 1, userId: 1 })}` };
+  const created = (await r.inject({ method: 'POST', url: '/registrations', headers: h, payload: { userId: 1, eventId: 1 } })).json();
+  const got = await r.inject({ method: 'GET', url: `/registrations/${created.registrationId}`, headers: h });
+  assert.equal(got.statusCode, 200);
+  assert.deepEqual(got.json(), { registrationId: created.registrationId, userId: 1, eventId: 1, status: 'REGISTERED' });
+  const missing = await r.inject({ method: 'GET', url: '/registrations/999', headers: h });
+  assert.equal(missing.statusCode, 404);
+  assert.equal(missing.json().error, 'REGISTRATION_NOT_FOUND');
+  assert.equal((await r.inject({ method: 'GET', url: `/registrations/${created.registrationId}` })).statusCode, 401);
+  // /registrations/me hâlâ kendi rotasına gider (/:id ile çakışmaz)
+  assert.equal((await r.inject({ method: 'GET', url: '/registrations/me', headers: h })).statusCode, 200);
 });
 
 test('registration: token yok 401', async () => {

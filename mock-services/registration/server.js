@@ -39,6 +39,14 @@ export function build() {
     return registrations.filter((r) => r.userId === p.sub);
   });
 
+  // GET /registrations/:id -> RegistrationResponse (gateway iptal oncesi sahiplik kontrolunde kullanir)
+  app.get('/registrations/:id', async (req, reply) => {
+    if (!getUser(req)) return unauthorized(reply);
+    const reg = registrations.find((r) => r.registrationId === Number(req.params.id));
+    if (!reg) return reply.code(404).send({ error: 'REGISTRATION_NOT_FOUND', message: 'Kayıt bulunamadı' });
+    return reg;
+  });
+
   // DELETE /registrations/:id -> RegistrationResponse (status: CANCELLED)
   app.delete('/registrations/:id', async (req, reply) => {
     if (!getUser(req)) return unauthorized(reply);
