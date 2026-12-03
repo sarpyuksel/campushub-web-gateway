@@ -560,8 +560,9 @@ export default function App() {
         const clubsData = await api.listClubs();
         setClubs(clubsData);
       }
-      const detail = await api.getEvent(eventId);
+      const [detail, regsData] = await Promise.all([api.getEvent(eventId), api.myRegistrations()]);
       setSelectedEvent(detail);
+      setMyRegs(regsData);
       setView('detail');
     } catch (err) {
       setFromError(err);
@@ -1011,7 +1012,10 @@ export default function App() {
         {effectiveView === 'detail' &&
           selectedEvent &&
           (() => {
-            const existing = activeRegistrations.find((r) => Number(r.eventId) === Number(selectedEvent.id));
+            // Aktif kayit varsa o; yoksa bu etkinlikteki en son (iptal edilmis) kayit
+            const regsForEvent = myRegs.filter((r) => Number(r.eventId) === Number(selectedEvent.id));
+            const existing =
+              regsForEvent.find((r) => r.status === 'REGISTERED') ?? regsForEvent[regsForEvent.length - 1];
 
             return (
               <div style={styles.card}>
@@ -1047,7 +1051,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {existing ? (
+                {existing?.status === 'REGISTERED' ? (
                   <div style={styles.regActionBox}>
                     <div style={styles.statusLine}>
                       <strong>Kayıt Durumu:</strong>{' '}
@@ -1064,7 +1068,12 @@ export default function App() {
                 ) : (
                   <div style={styles.regActionBox}>
                     <div style={styles.statusLine}>
-                      <strong>Kayıt Durumu:</strong> Henüz bu etkinliğe kayıtlı değilsiniz.
+                      <strong>Kayıt Durumu:</strong>{' '}
+                      {existing?.status === 'CANCELLED' ? (
+                        <span style={styles.fullBadge}>{formatRegStatus(existing.status)}</span>
+                      ) : (
+                        'Henüz bu etkinliğe kayıtlı değilsiniz.'
+                      )}
                     </div>
                     <div style={styles.capacityHint}>
                       Kontenjan kontrolü kayıt sırasında Registration Service tarafından yapılır.
@@ -1074,7 +1083,11 @@ export default function App() {
                       disabled={actionLoading}
                       onClick={() => handleRegisterEvent(selectedEvent)}
                     >
-                      {actionLoading ? 'Kaydediliyor...' : 'Etkinliğe Kayıt Ol'}
+                      {actionLoading
+                        ? 'Kaydediliyor...'
+                        : existing?.status === 'CANCELLED'
+                        ? 'Tekrar Kayıt Ol'
+                        : 'Etkinliğe Kayıt Ol'}
                     </button>
                   </div>
                 )}
