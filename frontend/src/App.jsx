@@ -114,8 +114,8 @@ export default function App() {
   }, [effectiveView]);
 
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('test@campus.edu');
-  const [password, setPassword] = useState('123456');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
 
   const [clubs, setClubs] = useState([]);
   const [events, setEvents] = useState([]);
@@ -539,6 +539,24 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
+  // Sayfa acilirken saklanan token'i gateway uzerinden dogrula; gecersizse cikis yap.
+  // (401 durumunda client oturumu zaten kapatir; kullanici bulunamazsa da cikis yapilir.)
+  useEffect(() => {
+    if (!getToken()) return;
+    api
+      .me()
+      .then((me) => {
+        const userObj = { id: me.id, name: me.name, email: me.email, role: me.role };
+        setUser(userObj);
+        localStorage.setItem(USER_KEY, JSON.stringify(userObj));
+      })
+      .catch((err) => {
+        if (err?.status === 403 || err?.status === 404) {
+          sessionExpiredRef.current?.();
+        }
+      });
+  }, []);
+
   async function openEventDetail(eventId) {
     if (!isAuthenticated) {
       setView('auth');
@@ -842,10 +860,6 @@ export default function App() {
                       : 'Kaydı Tamamla'}
                   </button>
                 </form>
-              </div>
-
-              <div style={styles.authHintBox}>
-                Test hesabı bilgileri: <strong>test@campus.edu</strong> / <strong>123456</strong>
               </div>
             </section>
           </div>
@@ -1563,15 +1577,6 @@ const styles = {
     color: '#0f172a',
     fontSize: 'clamp(0.84rem, 0.96vw, 0.92rem)',
     fontFamily: FONT_FAMILY,
-    letterSpacing: '0.012em',
-  },
-  authHintBox: {
-    padding: '0.55rem 0.8rem',
-    borderRadius: '0.5rem',
-    backgroundColor: '#f8fafc',
-    border: '1px solid #e2e8f0',
-    fontSize: 'clamp(0.74rem, 0.86vw, 0.82rem)',
-    color: '#475569',
     letterSpacing: '0.012em',
   },
   sectionStack: {
