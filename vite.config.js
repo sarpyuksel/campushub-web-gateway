@@ -1,5 +1,5 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
@@ -10,16 +10,21 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api\/auth/, ''),
       },
-      '/api/event': {
+      '/api/clubs': {
         target: 'http://localhost:4002',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/event/, ''),
+        rewrite: (path) => path.replace(/^\/api/, ''),
       },
-      '/api/reg': {
+      '/api/events': {
+        target: 'http://localhost:4002',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
+      '/api/registrations': {
         target: 'http://localhost:4003',
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api\/reg/, ''),
+        rewrite: (path) => path.replace(/^\/api/, ''),
       },
     },
   },
-})
+});
