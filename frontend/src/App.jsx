@@ -43,6 +43,24 @@ function getEventCategories(ev) {
   return ['OTHER'];
 }
 
+// Hata -> bildirim. 401 ile oturum kapatildiysa bildirim zaten gosterildigi icin null doner.
+function noticeFromError(err) {
+  if (err?.sessionExpired) return null;
+  return {
+    type: err?.kind === 'warning' ? 'warning' : 'error',
+    message: err?.message || 'Beklenmeyen bir durum oluştu.',
+  };
+}
+
+async function fetchHomeData(clubId) {
+  const [clubs, events, registrations] = await Promise.all([
+    api.listClubs(),
+    api.listEvents({ clubId }),
+    api.myRegistrations(),
+  ]);
+  return { clubs, events, registrations };
+}
+
 // Tarihi gecmemis (veya tarihi bilinmeyen) etkinlikler, en yakin tarih once
 function getUpcomingEvents(events, now = Date.now()) {
   return events
@@ -178,12 +196,8 @@ export default function App() {
   }
 
   function setFromError(err) {
-    // 401 ile oturum kapatildiysa bildirim zaten gosterildi
-    if (err?.sessionExpired) return;
-    setNotice({
-      type: err?.kind === 'warning' ? 'warning' : 'error',
-      message: err?.message || 'Beklenmeyen bir durum oluştu.',
-    });
+    const next = noticeFromError(err);
+    if (next) setNotice(next);
   }
 
   function getClubName(clubId) {
@@ -204,19 +218,16 @@ export default function App() {
     return userObj;
   }
 
+  // "Yenile" butonu icin
   async function loadHomeData(clubFilter = selectedClubId) {
     if (!getToken()) return;
     setLoading(true);
     setNotice(null);
     try {
-      const [clubsData, eventsData, regsData] = await Promise.all([
-        api.listClubs(),
-        api.listEvents({ clubId: clubFilter }),
-        api.myRegistrations(),
-      ]);
-      setClubs(clubsData);
-      setEvents(eventsData);
-      setMyRegs(regsData);
+      const data = await fetchHomeData(clubFilter);
+      setClubs(data.clubs);
+      setEvents(data.events);
+      setMyRegs(data.registrations);
     } catch (err) {
       setFromError(err);
     } finally {
@@ -224,10 +235,30 @@ export default function App() {
     }
   }
 
+  // Ana sayfa acildiginda veya kulup filtresi degistiginde veriyi yukle.
+  // Yukleniyor durumu, yuklenen filtre ile istenen filtre karsilastirilarak turetilir.
+  const [homeLoadedKey, setHomeLoadedKey] = useState(null);
+  const homeLoading = isAuthenticated && effectiveView === 'home' && homeLoadedKey !== String(selectedClubId);
   useEffect(() => {
-    if (isAuthenticated && effectiveView === 'home') {
-      loadHomeData(selectedClubId);
-    }
+    if (!isAuthenticated || effectiveView !== 'home') return undefined;
+    let cancelled = false;
+    fetchHomeData(selectedClubId)
+      .then((data) => {
+        if (cancelled) return;
+        setClubs(data.clubs);
+        setEvents(data.events);
+        setMyRegs(data.registrations);
+      })
+      .catch((err) => {
+        const next = noticeFromError(err);
+        if (!cancelled && next) setNotice(next);
+      })
+      .finally(() => {
+        if (!cancelled) setHomeLoadedKey(String(selectedClubId));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated, effectiveView, selectedClubId]);
 
   function openCreateEventModal() {
@@ -684,7 +715,7 @@ export default function App() {
       </header>
 
       <main style={effectiveView === 'auth' ? styles.authContainer : styles.container}>
-        {loading && effectiveView !== 'auth' && (
+        {(loading || homeLoading) && effectiveView !== 'auth' && (
           <div style={{ ...styles.banner, backgroundColor: '#eff6ff', borderColor: '#93c5fd', color: '#1e40af' }}>
             <strong>Yükleniyor:</strong> Veriler güncelleniyor...
           </div>
