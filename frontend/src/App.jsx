@@ -1,13 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { api, WS_URL, getToken, saveToken, clearToken, setUnauthorizedHandler } from './api/client';
 
-const API = {
-  auth: '/api/auth',
-  event: '/api/event',
-  reg: '/api/reg',
-};
-
-const WS_URL = 'ws://localhost:4004/live';
-const TOKEN_KEY = 'campushub_token';
 const USER_KEY = 'campushub_user';
 
 const INITIAL_OCCUPANCY = {
@@ -69,73 +62,8 @@ function formatTimeOnly(isoString) {
   return date.toLocaleTimeString('tr-TR');
 }
 
-async function apiRequest(baseUrl, path, { method = 'GET', body, token, timeoutMs = 8000 } = {}) {
-  const headers = {};
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let res;
-  try {
-    res = await fetch(`${baseUrl}${path}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    if (err?.name === 'AbortError') {
-      const error = new Error('İstek zaman aşımına uğradı. Servis şu an yanıt vermiyor.');
-      error.kind = 'system';
-      error.status = 504;
-      throw error;
-    }
-    const error = new Error('Servise bağlanılamadı. Mock servislerin çalıştığını kontrol edin.');
-    error.kind = 'system';
-    error.status = 503;
-    throw error;
-  }
-  clearTimeout(timer);
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const code = data.error || '';
-    const isRuleOrClientIssue =
-      res.status === 400 ||
-      res.status === 401 ||
-      res.status === 404 ||
-      res.status === 409 ||
-      code === 'EVENT_FULL' ||
-      code === 'ALREADY_REGISTERED' ||
-      code === 'INVALID_CREDENTIALS';
-
-    let friendlyMessage = data.message || `İstek tamamlanamadı (${res.status})`;
-    if (code === 'EVENT_FULL') {
-      friendlyMessage = 'Bu etkinliğin kontenjanı dolu olduğu için yeni kayıt alınamıyor.';
-    } else if (code === 'ALREADY_REGISTERED') {
-      friendlyMessage = 'Bu etkinliğe zaten kayıtlısınız.';
-    } else if (code === 'INVALID_CREDENTIALS') {
-      friendlyMessage = 'E-posta adresi veya şifre hatalı.';
-    }
-
-    const error = new Error(friendlyMessage);
-    error.kind = isRuleOrClientIssue ? 'warning' : 'system';
-    error.code = code;
-    error.status = res.status;
-    throw error;
-  }
-  return data;
-}
-
 export default function App() {
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '');
+  const [token, setToken] = useState(() => getToken());
   const [user, setUser] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem(USER_KEY) || 'null');
@@ -147,7 +75,7 @@ export default function App() {
   const isAuthenticated = Boolean(token && user);
 
   const [view, setView] = useState(() => {
-    const savedToken = localStorage.getItem(TOKEN_KEY);
+    const savedToken = getToken();
     const savedUser = localStorage.getItem(USER_KEY);
     return savedToken && savedUser ? 'home' : 'auth';
   });
@@ -235,6 +163,8 @@ export default function App() {
   }
 
   function setFromError(err) {
+    // 401 ile oturum kapatildiysa bildirim zaten gosterildi
+    if (err?.sessionExpired) return;
     setNotice({
       type: err?.kind === 'warning' ? 'warning' : 'error',
       message: err?.message || 'Beklenmeyen bir durum oluştu.',
@@ -266,24 +196,23 @@ export default function App() {
     return { current, capacity, remaining, isFull };
   }
 
-  async function fetchCurrentUser(activeToken, fallbackUserId) {
-    const me = await apiRequest(API.auth, '/me', { token: activeToken });
+  async function fetchCurrentUser(fallbackUserId) {
+    const me = await api.me();
     const userObj = { id: me.id ?? fallbackUserId, name: me.name, email: me.email, role: me.role };
     setUser(userObj);
     localStorage.setItem(USER_KEY, JSON.stringify(userObj));
     return userObj;
   }
 
-  async function loadHomeData(activeToken = token, clubFilter = selectedClubId) {
-    if (!activeToken) return;
+  async function loadHomeData(clubFilter = selectedClubId) {
+    if (!getToken()) return;
     setLoading(true);
     setNotice(null);
     try {
-      const eventPath = clubFilter ? `/events?clubId=${clubFilter}` : '/events';
       const [clubsData, eventsData, regsData] = await Promise.all([
-        apiRequest(API.event, '/clubs'),
-        apiRequest(API.event, eventPath),
-        apiRequest(API.reg, '/registrations/me', { token: activeToken }),
+        api.listClubs(),
+        api.listEvents({ clubId: clubFilter }),
+        api.myRegistrations(),
       ]);
       setClubs(clubsData);
       setEvents(eventsData);
@@ -300,10 +229,6 @@ export default function App() {
         return next;
       });
     } catch (err) {
-      if (err?.status === 401) {
-        handleLogout();
-        return;
-      }
       setFromError(err);
     } finally {
       setLoading(false);
@@ -312,7 +237,7 @@ export default function App() {
 
   useEffect(() => {
     if (isAuthenticated && effectiveView === 'home') {
-      loadHomeData(token, selectedClubId);
+      loadHomeData(selectedClubId);
     }
   }, [isAuthenticated, effectiveView, selectedClubId]);
 
@@ -377,11 +302,7 @@ export default function App() {
     setCreateLoading(true);
     setNotice(null);
     try {
-      const created = await apiRequest(API.event, '/events', {
-        method: 'POST',
-        token,
-        body: payload,
-      });
+      const created = await api.createEvent(payload);
 
       const createdEvent = {
         id: created?.id ?? Date.now(),
@@ -567,23 +488,17 @@ export default function App() {
     setNotice(null);
     try {
       if (authMode === 'register') {
-        await apiRequest(API.auth, '/register', {
-          method: 'POST',
-          body: { name, email, password },
-        });
+        await api.register(name, email, password);
         setAuthMode('login');
         setNotice({ type: 'success', message: 'Kayıt işleminiz tamamlandı. Şimdi giriş yapabilirsiniz.' });
         return;
       }
 
-      const loginRes = await apiRequest(API.auth, '/login', {
-        method: 'POST',
-        body: { email, password },
-      });
+      const loginRes = await api.login(email, password);
 
-      localStorage.setItem(TOKEN_KEY, loginRes.token);
+      saveToken(loginRes.token);
       setToken(loginRes.token);
-      await fetchCurrentUser(loginRes.token, loginRes.userId);
+      await fetchCurrentUser(loginRes.userId);
       setView('home');
     } catch (err) {
       setFromError(err);
@@ -600,7 +515,7 @@ export default function App() {
     setIsStreaming(false);
     setWsStatus('Bağlı Değil');
 
-    localStorage.removeItem(TOKEN_KEY);
+    clearToken();
     localStorage.removeItem(USER_KEY);
     setToken('');
     setUser(null);
@@ -610,6 +525,19 @@ export default function App() {
     setView('auth');
     setNotice(null);
   }
+
+  // Herhangi bir ekranda token'li istek 401 alirsa client bu fonksiyonu cagirir
+  const sessionExpiredRef = useRef(null);
+  useEffect(() => {
+    sessionExpiredRef.current = () => {
+      handleLogout();
+      setNotice({ type: 'warning', message: 'Oturumunuzun süresi doldu. Lütfen tekrar giriş yapın.' });
+    };
+  });
+  useEffect(() => {
+    setUnauthorizedHandler(() => sessionExpiredRef.current?.());
+    return () => setUnauthorizedHandler(null);
+  }, []);
 
   async function openEventDetail(eventId) {
     if (!isAuthenticated) {
@@ -621,10 +549,10 @@ export default function App() {
     setLoading(true);
     try {
       if (clubs.length === 0) {
-        const clubsData = await apiRequest(API.event, '/clubs');
+        const clubsData = await api.listClubs();
         setClubs(clubsData);
       }
-      const detail = await apiRequest(API.event, `/events/${eventId}`);
+      const detail = await api.getEvent(eventId);
       setSelectedEvent(detail);
       setOccupancyMap((prev) => {
         const eid = Number(detail.id);
@@ -651,11 +579,7 @@ export default function App() {
     setActionLoading(true);
     setNotice(null);
     try {
-      const reg = await apiRequest(API.reg, '/registrations', {
-        method: 'POST',
-        token,
-        body: { userId: user.id, eventId },
-      });
+      const reg = await api.registerForEvent(eventId);
 
       setOccupancyMap((prev) => {
         const cap = Number(ev.capacity) || 0;
@@ -667,7 +591,7 @@ export default function App() {
         type: 'success',
         message: `Etkinliğe kaydınız oluşturuldu. Durum: ${formatRegStatus(reg.status)}`,
       });
-      const regsData = await apiRequest(API.reg, '/registrations/me', { token });
+      const regsData = await api.myRegistrations();
       setMyRegs(regsData);
     } catch (err) {
       if (err?.code === 'EVENT_FULL') {
@@ -689,10 +613,7 @@ export default function App() {
     setActionLoading(true);
     setNotice(null);
     try {
-      await apiRequest(API.reg, `/registrations/${registrationId}`, {
-        method: 'DELETE',
-        token,
-      });
+      await api.cancelRegistration(registrationId);
 
       const targetEventId =
         eventId != null
@@ -708,7 +629,7 @@ export default function App() {
       }
 
       setNotice({ type: 'info', message: 'Etkinlik kaydınız iptal edildi.' });
-      const regsData = await apiRequest(API.reg, '/registrations/me', { token });
+      const regsData = await api.myRegistrations();
       setMyRegs(regsData);
     } catch (err) {
       setFromError(err);
@@ -778,7 +699,7 @@ export default function App() {
                   onClick={() => {
                     navigateTo('dashboard');
                     if (events.length === 0) {
-                      apiRequest(API.event, '/events').then(setEvents).catch(() => {});
+                      api.listEvents().then(setEvents).catch(() => {});
                     }
                   }}
                 >
@@ -984,7 +905,7 @@ export default function App() {
                     <button style={styles.primaryBtn} onClick={openCreateEventModal}>
                       + Etkinlik Ekle
                     </button>
-                    <button style={styles.secondaryBtn} onClick={() => loadHomeData(token, selectedClubId)}>
+                    <button style={styles.secondaryBtn} onClick={() => loadHomeData(selectedClubId)}>
                       Yenile
                     </button>
                   </div>
