@@ -10,7 +10,7 @@ Yanıt biçimleri `shared/types/index.ts` ile uyumludur.
 |---|---|---|
 | Auth | 4001 | POST /auth/register, POST /auth/login, GET /me, GET /users/:id |
 | Club/Event | 4002 | GET /clubs, GET /clubs/:id, POST /clubs, GET /events, GET /events/:id, POST /events |
-| Registration | 4003 | POST /registrations, GET /registrations, GET /registrations/me, DELETE /registrations/:id |
+| Registration | 4003 | POST /registrations, GET /registrations, GET /registrations/me, GET /registrations/:id, DELETE /registrations/:id |
 | Live (WS) | 4004 | ws://localhost:4004/live |
 
 Her serviste `GET /health` vardır.
