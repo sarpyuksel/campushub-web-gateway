@@ -3,12 +3,6 @@ import { api, WS_URL, getToken, saveToken, clearToken, setUnauthorizedHandler } 
 
 const USER_KEY = 'campushub_user';
 
-const INITIAL_OCCUPANCY = {
-  1: 28,
-  2: 40,
-  3: 2,
-};
-
 const ACTION_LABELS = {
   VIEW: 'Görüntüleme',
   CLICK: 'Tıklama',
@@ -39,6 +33,23 @@ function formatAction(action) {
 
 function formatCategory(category) {
   return CATEGORY_LABELS[category] || category || 'Genel';
+}
+
+// Club/Event servisi categories[] dondurur; eski bicimde tek category alani da kabul edilir.
+function getEventCategories(ev) {
+  if (Array.isArray(ev?.categories) && ev.categories.length > 0) return ev.categories;
+  if (ev?.category) return [ev.category];
+  return ['OTHER'];
+}
+
+// Tarihi gecmemis (veya tarihi bilinmeyen) etkinlikler, en yakin tarih once
+function getUpcomingEvents(events, now = Date.now()) {
+  return events
+    .filter((ev) => {
+      const t = new Date(ev.startTime).getTime();
+      return Number.isNaN(t) || t >= now;
+    })
+    .sort((a, b) => (new Date(a.startTime).getTime() || 0) - (new Date(b.startTime).getTime() || 0));
 }
 
 function formatRegStatus(status) {
@@ -122,8 +133,6 @@ export default function App() {
   const [myRegs, setMyRegs] = useState([]);
   const [selectedClubId, setSelectedClubId] = useState('');
   const [selectedEvent, setSelectedEvent] = useState(null);
-  const [occupancyMap, setOccupancyMap] = useState(() => ({ ...INITIAL_OCCUPANCY }));
-  const [fullEventIds, setFullEventIds] = useState(() => []);
 
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
@@ -137,7 +146,12 @@ export default function App() {
   const [newEventClubId, setNewEventClubId] = useState('');
   const [newEventStartTime, setNewEventStartTime] = useState('');
   const [newEventCapacity, setNewEventCapacity] = useState('50');
-  const [newEventCategory, setNewEventCategory] = useState('AUTO');
+
+  // Kulup Ekleme Formu State'leri
+  const [isClubFormOpen, setIsClubFormOpen] = useState(false);
+  const [clubSaving, setClubSaving] = useState(false);
+  const [newClubName, setNewClubName] = useState('');
+  const [newClubDesc, setNewClubDesc] = useState('');
 
   const wsRef = useRef(null);
   const recentTimestampsRef = useRef([]);
@@ -181,21 +195,6 @@ export default function App() {
     return found ? found.title : `Etkinlik #${eventId}`;
   }
 
-  function getOccupancyInfo(ev) {
-    if (!ev) return { current: 0, capacity: 0, remaining: 0, isFull: false };
-    const capacity = Number(ev.capacity) || 0;
-    const isMarkedFull = fullEventIds.includes(Number(ev.id));
-    const rawCount = occupancyMap[Number(ev.id)];
-    const current = isMarkedFull
-      ? capacity
-      : typeof rawCount === 'number'
-      ? Math.min(Math.max(rawCount, 0), capacity)
-      : 0;
-    const isFull = isMarkedFull || (capacity > 0 && current >= capacity);
-    const remaining = Math.max(capacity - current, 0);
-    return { current, capacity, remaining, isFull };
-  }
-
   async function fetchCurrentUser(fallbackUserId) {
     const me = await api.me();
     const userObj = { id: me.id ?? fallbackUserId, name: me.name, email: me.email, role: me.role };
@@ -217,17 +216,6 @@ export default function App() {
       setClubs(clubsData);
       setEvents(eventsData);
       setMyRegs(regsData);
-
-      setOccupancyMap((prev) => {
-        const next = { ...prev };
-        for (const ev of eventsData) {
-          const eid = Number(ev.id);
-          if (typeof next[eid] !== 'number') {
-            next[eid] = typeof INITIAL_OCCUPANCY[eid] === 'number' ? INITIAL_OCCUPANCY[eid] : 0;
-          }
-        }
-        return next;
-      });
     } catch (err) {
       setFromError(err);
     } finally {
@@ -252,8 +240,32 @@ export default function App() {
     setNewEventClubId(selectedClubId || (clubs.length > 0 ? String(clubs[0].id) : '1'));
     setNewEventStartTime('');
     setNewEventCapacity('50');
-    setNewEventCategory('AUTO');
     setIsCreateModalOpen(true);
+  }
+
+  async function handleCreateClub(e) {
+    e.preventDefault();
+    const trimmedName = newClubName.trim();
+    const trimmedDesc = newClubDesc.trim();
+    if (!trimmedName || !trimmedDesc) {
+      setNotice({ type: 'warning', message: 'Lütfen kulüp adı ve açıklamasını doldurun.' });
+      return;
+    }
+
+    setClubSaving(true);
+    setNotice(null);
+    try {
+      const created = await api.createClub({ name: trimmedName, description: trimmedDesc });
+      setClubs(await api.listClubs());
+      setNewClubName('');
+      setNewClubDesc('');
+      setIsClubFormOpen(false);
+      setNotice({ type: 'success', message: `"${created?.name ?? trimmedName}" kulübü oluşturuldu.` });
+    } catch (err) {
+      setFromError(err);
+    } finally {
+      setClubSaving(false);
+    }
   }
 
   function closeCreateEventModal() {
@@ -296,7 +308,6 @@ export default function App() {
       clubId: parsedClubId,
       startTime: isoStartTime,
       capacity: parsedCapacity,
-      ...(newEventCategory !== 'AUTO' ? { category: newEventCategory } : {}),
     };
 
     setCreateLoading(true);
@@ -304,41 +315,20 @@ export default function App() {
     try {
       const created = await api.createEvent(payload);
 
-      const createdEvent = {
-        id: created?.id ?? Date.now(),
-        title: created?.title ?? trimmedTitle,
-        description: created?.description ?? trimmedDesc,
-        clubId: Number(created?.clubId ?? parsedClubId),
-        startTime: created?.startTime ?? isoStartTime,
-        capacity: Number(created?.capacity ?? parsedCapacity),
-        category: created?.category ?? (newEventCategory !== 'AUTO' ? newEventCategory : 'OTHER'),
-      };
-
-      setOccupancyMap((prev) => ({
-        ...prev,
-        [Number(createdEvent.id)]: 0,
-      }));
-
-      if (selectedClubId && String(selectedClubId) !== String(createdEvent.clubId)) {
+      // Kategori AI servisi tarafindan belirlenir: listeyi servisten yeniden oku
+      if (selectedClubId && String(selectedClubId) !== String(created?.clubId ?? parsedClubId)) {
         setSelectedClubId('');
       } else {
-        setEvents((prev) => [createdEvent, ...prev]);
+        setEvents(await api.listEvents({ clubId: selectedClubId }));
       }
 
       setIsCreateModalOpen(false);
       setNotice({
         type: 'success',
-        message: `"${createdEvent.title}" etkinliği başarıyla oluşturuldu.`,
+        message: `"${created?.title ?? trimmedTitle}" etkinliği başarıyla oluşturuldu.`,
       });
     } catch (err) {
-      if (err?.status === 404) {
-        setNotice({
-          type: 'error',
-          message: 'Event servisinde (4002) POST /events uç noktası henüz tanımlı değil (404).',
-        });
-      } else {
-        setFromError(err);
-      }
+      setFromError(err);
     } finally {
       setCreateLoading(false);
     }
@@ -572,14 +562,6 @@ export default function App() {
       }
       const detail = await api.getEvent(eventId);
       setSelectedEvent(detail);
-      setOccupancyMap((prev) => {
-        const eid = Number(detail.id);
-        if (typeof prev[eid] === 'number') return prev;
-        return {
-          ...prev,
-          [eid]: typeof INITIAL_OCCUPANCY[eid] === 'number' ? INITIAL_OCCUPANCY[eid] : 0,
-        };
-      });
       setView('detail');
     } catch (err) {
       setFromError(err);
@@ -599,12 +581,6 @@ export default function App() {
     try {
       const reg = await api.registerForEvent(eventId);
 
-      setOccupancyMap((prev) => {
-        const cap = Number(ev.capacity) || 0;
-        const curr = typeof prev[eventId] === 'number' ? prev[eventId] : 0;
-        return { ...prev, [eventId]: cap > 0 ? Math.min(curr + 1, cap) : curr + 1 };
-      });
-
       setNotice({
         type: 'success',
         message: `Etkinliğe kaydınız oluşturuldu. Durum: ${formatRegStatus(reg.status)}`,
@@ -612,18 +588,13 @@ export default function App() {
       const regsData = await api.myRegistrations();
       setMyRegs(regsData);
     } catch (err) {
-      if (err?.code === 'EVENT_FULL') {
-        const cap = Number(ev.capacity) || 0;
-        setFullEventIds((prev) => (prev.includes(eventId) ? prev : [...prev, eventId]));
-        setOccupancyMap((prev) => ({ ...prev, [eventId]: cap }));
-      }
       setFromError(err);
     } finally {
       setActionLoading(false);
     }
   }
 
-  async function handleCancelRegistration(registrationId, eventId = null) {
+  async function handleCancelRegistration(registrationId) {
     if (!isAuthenticated) {
       setView('auth');
       return;
@@ -632,19 +603,6 @@ export default function App() {
     setNotice(null);
     try {
       await api.cancelRegistration(registrationId);
-
-      const targetEventId =
-        eventId != null
-          ? Number(eventId)
-          : Number(myRegs.find((r) => Number(r.registrationId) === Number(registrationId))?.eventId);
-
-      if (targetEventId) {
-        setFullEventIds((prev) => prev.filter((id) => id !== targetEventId));
-        setOccupancyMap((prev) => {
-          const curr = typeof prev[targetEventId] === 'number' ? prev[targetEventId] : 0;
-          return { ...prev, [targetEventId]: Math.max(curr - 1, 0) };
-        });
-      }
 
       setNotice({ type: 'info', message: 'Etkinlik kaydınız iptal edildi.' });
       const regsData = await api.myRegistrations();
@@ -657,6 +615,7 @@ export default function App() {
   }
 
   const activeRegistrations = myRegs.filter((r) => r.status === 'REGISTERED');
+  const upcomingEvents = getUpcomingEvents(events);
   const visibleClubs = selectedClubId
     ? clubs.filter((c) => String(c.id) === String(selectedClubId))
     : clubs;
@@ -872,10 +831,44 @@ export default function App() {
               <section style={styles.card}>
                 <div style={styles.cardHeader}>
                   <h2 style={styles.h2}>Kulüpler</h2>
-                  <span style={styles.countTag}>
-                    {selectedClubId ? '1 seçili' : `${clubs.length} kulüp`}
-                  </span>
+                  <div style={styles.navRow}>
+                    <span style={styles.countTag}>
+                      {selectedClubId ? '1 seçili' : `${clubs.length} kulüp`}
+                    </span>
+                    <button style={styles.secondaryBtn} onClick={() => setIsClubFormOpen((open) => !open)}>
+                      {isClubFormOpen ? 'Vazgeç' : '+ Kulüp Ekle'}
+                    </button>
+                  </div>
                 </div>
+
+                {isClubFormOpen && (
+                  <form onSubmit={handleCreateClub} style={styles.authForm}>
+                    <div style={styles.authFieldGroup}>
+                      <label style={styles.label}>Kulüp Adı</label>
+                      <input
+                        style={styles.authInput}
+                        type="text"
+                        placeholder="Örn: Robotik Kulübü"
+                        value={newClubName}
+                        onChange={(e) => setNewClubName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div style={styles.authFieldGroup}>
+                      <label style={styles.label}>Açıklama</label>
+                      <textarea
+                        style={{ ...styles.authInput, minHeight: '3.5rem', resize: 'vertical' }}
+                        placeholder="Kulübün amacı ve faaliyetleri..."
+                        value={newClubDesc}
+                        onChange={(e) => setNewClubDesc(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <button type="submit" style={styles.primaryBtn} disabled={clubSaving}>
+                      {clubSaving ? 'Kaydediliyor...' : 'Kulübü Oluştur'}
+                    </button>
+                  </form>
+                )}
 
                 <div style={styles.filterRow}>
                   <button
@@ -925,32 +918,33 @@ export default function App() {
                   </div>
                 </div>
 
-                {events.length === 0 ? (
-                  <p style={styles.emptyText}>Seçili filtreye uygun etkinlik bulunamadı.</p>
+                {upcomingEvents.length === 0 ? (
+                  <p style={styles.emptyText}>Seçili filtreye uygun yaklaşan etkinlik bulunamadı.</p>
                 ) : (
                   <div style={styles.eventsGrid}>
-                    {events.map((ev) => {
+                    {upcomingEvents.map((ev) => {
                       const isRegistered = activeRegistrations.some((r) => Number(r.eventId) === Number(ev.id));
-                      const occ = getOccupancyInfo(ev);
                       return (
                         <div key={ev.id} style={styles.eventGridCard}>
                           <div>
                             <div style={styles.badgeRow}>
                               <span style={styles.eventCardTitle}>{ev.title}</span>
                               {isRegistered && <span style={styles.successBadge}>Kayıtlı</span>}
-                              {occ.isFull && (
-                                <span style={styles.fullBadge}>
-                                  Dolu ({occ.current}/{occ.capacity})
+                            </div>
+                            <div style={styles.badgeRow}>
+                              {getEventCategories(ev).map((cat) => (
+                                <span key={cat} style={styles.neutralTag}>
+                                  {formatCategory(cat)}
                                 </span>
-                              )}
+                              ))}
                             </div>
                             <div style={styles.itemMeta}>
                               <div>
                                 <strong>Kulüp:</strong> {getClubName(ev.clubId)}
                               </div>
                               <div>
-                                <strong>Doluluk:</strong> {occ.current}/{occ.capacity} kişi •{' '}
-                                <strong>Alan:</strong> {formatCategory(ev.category)}
+                                <strong>Tarih:</strong> {formatDateTime(ev.startTime)} •{' '}
+                                <strong>Kapasite:</strong> {ev.capacity ?? '-'} kişi
                               </div>
                             </div>
                           </div>
@@ -999,7 +993,7 @@ export default function App() {
                           <button
                             style={styles.dangerBtn}
                             disabled={actionLoading}
-                            onClick={() => handleCancelRegistration(reg.registrationId, reg.eventId)}
+                            onClick={() => handleCancelRegistration(reg.registrationId)}
                           >
                             {actionLoading ? 'İşleniyor...' : 'Kaydı İptal Et'}
                           </button>
@@ -1017,7 +1011,6 @@ export default function App() {
         {effectiveView === 'detail' &&
           selectedEvent &&
           (() => {
-            const occ = getOccupancyInfo(selectedEvent);
             const existing = activeRegistrations.find((r) => Number(r.eventId) === Number(selectedEvent.id));
 
             return (
@@ -1030,8 +1023,11 @@ export default function App() {
 
                 <div style={styles.badgeRow}>
                   <h1 style={styles.detailTitle}>{selectedEvent.title}</h1>
-                  <span style={styles.neutralTag}>{formatCategory(selectedEvent.category)}</span>
-                  {occ.isFull && <span style={styles.fullBadge}>Kontenjan Dolu</span>}
+                  {getEventCategories(selectedEvent).map((cat) => (
+                    <span key={cat} style={styles.neutralTag}>
+                      {formatCategory(cat)}
+                    </span>
+                  ))}
                 </div>
 
                 <p style={styles.pageSubtitle}>{selectedEvent.description}</p>
@@ -1046,18 +1042,8 @@ export default function App() {
                     <div style={styles.detailBoxValue}>{formatDateTime(selectedEvent.startTime)}</div>
                   </div>
                   <div style={styles.statBox}>
-                    <div style={styles.statLabel}>Kapasite ve Doluluk</div>
-                    <div style={styles.detailBoxValue}>
-                      {occ.current} / {occ.capacity} kişi dolu
-                    </div>
-                    <div
-                      style={{
-                        ...styles.detailSubValue,
-                        color: occ.isFull ? '#b45309' : '#15803d',
-                      }}
-                    >
-                      {occ.isFull ? 'Boş yer kalmadı' : `${occ.remaining} kişilik yer açık`}
-                    </div>
+                    <div style={styles.statLabel}>Kapasite</div>
+                    <div style={styles.detailBoxValue}>{selectedEvent.capacity ?? '-'} kişi</div>
                   </div>
                 </div>
 
@@ -1070,7 +1056,7 @@ export default function App() {
                     <button
                       style={styles.dangerBtn}
                       disabled={actionLoading}
-                      onClick={() => handleCancelRegistration(existing.registrationId, selectedEvent.id)}
+                      onClick={() => handleCancelRegistration(existing.registrationId)}
                     >
                       {actionLoading ? 'İşleniyor...' : 'Kaydı İptal Et'}
                     </button>
@@ -1080,15 +1066,8 @@ export default function App() {
                     <div style={styles.statusLine}>
                       <strong>Kayıt Durumu:</strong> Henüz bu etkinliğe kayıtlı değilsiniz.
                     </div>
-                    <div
-                      style={{
-                        ...styles.capacityHint,
-                        color: occ.isFull ? '#b45309' : '#475569',
-                      }}
-                    >
-                      {occ.isFull
-                        ? `Kontenjan dolu (${occ.current}/${occ.capacity} kişi kayıtlı). Yeni kayıt yapılamıyor.`
-                        : `Kayıt açılabilir (${occ.current}/${occ.capacity} kişi dolu, ${occ.remaining} yer müsait).`}
+                    <div style={styles.capacityHint}>
+                      Kontenjan kontrolü kayıt sırasında Registration Service tarafından yapılır.
                     </div>
                     <button
                       style={styles.primaryBtn}
@@ -1194,7 +1173,7 @@ export default function App() {
                 <div>
                   <h2 style={styles.h2}>Yeni Etkinlik Oluştur</h2>
                   <div style={styles.mutedSmall}>
-                    Etkinlik bilgilerini girin; kategori boş bırakılırsa AI servisi otomatik belirleyebilir.
+                    Etkinlik bilgilerini girin; kategori AI servisi tarafından otomatik belirlenir.
                   </div>
                 </div>
                 <button
@@ -1232,8 +1211,7 @@ export default function App() {
                   />
                 </div>
 
-                <div style={styles.modalRowTwo}>
-                  <div style={styles.authFieldGroup}>
+                <div style={styles.authFieldGroup}>
                     <label style={styles.label}>Düzenleyen Kulüp</label>
                     <select
                       style={styles.authInput}
@@ -1250,24 +1228,6 @@ export default function App() {
                         <option value="1">Kulüp #1</option>
                       )}
                     </select>
-                  </div>
-
-                  <div style={styles.authFieldGroup}>
-                    <label style={styles.label}>Kategori / Alan</label>
-                    <select
-                      style={styles.authInput}
-                      value={newEventCategory}
-                      onChange={(e) => setNewEventCategory(e.target.value)}
-                    >
-                      <option value="AUTO">Otomatik (AI Servisi)</option>
-                      <option value="TECHNOLOGY">Teknoloji</option>
-                      <option value="SPORT">Spor</option>
-                      <option value="ART">Sanat</option>
-                      <option value="CAREER">Kariyer</option>
-                      <option value="SOCIAL">Sosyal</option>
-                      <option value="OTHER">Genel</option>
-                    </select>
-                  </div>
                 </div>
 
                 <div style={styles.modalRowTwo}>
@@ -1644,12 +1604,6 @@ const styles = {
     fontWeight: 600,
     color: '#0f294a',
     marginTop: '0.3rem',
-    letterSpacing: '0.012em',
-  },
-  detailSubValue: {
-    fontSize: 'clamp(0.76rem, 0.9vw, 0.85rem)',
-    marginTop: '0.25rem',
-    fontWeight: 600,
     letterSpacing: '0.012em',
   },
   card: {
