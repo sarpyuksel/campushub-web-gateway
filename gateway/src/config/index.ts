@@ -6,6 +6,9 @@ if (!jwtSecret) {
   throw new Error('JWT_SECRET tanımlı değil. .env.example dosyasını gateway/.env olarak kopyalayın.');
 }
 
+const liveDataUrl = process.env.LIVE_DATA_URL || 'http://localhost:8005';
+const defaultLiveDataWsUrl = liveDataUrl.replace(/^http/, 'ws');
+
 export const config = {
   port: Number(process.env.PORT) || 8000,
   jwtSecret,
@@ -15,6 +18,7 @@ export const config = {
     clubEvent: process.env.EVENT_URL || 'http://localhost:8002',
     registration: process.env.REGISTRATION_URL || 'http://localhost:8003',
     ai: process.env.AI_URL || 'http://localhost:8004',
-    liveData: process.env.LIVE_DATA_URL || 'http://localhost:8005',
+    liveData: liveDataUrl,
+    liveDataWs: process.env.LIVE_DATA_WS_URL || defaultLiveDataWsUrl,
   },
 };
