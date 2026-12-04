@@ -6,7 +6,7 @@ const ACTIONS = ['VIEW', 'CLICK', 'REGISTER', 'CANCEL'];
 const pick = (n) => Math.floor(Math.random() * n);
 
 // Mesaj biçimi: LiveEventMessage { timestamp, userId, eventId, action }
-export function build({ rate = Number(process.env.EVENTS_PER_SECOND) || 5, streamOnConnect = process.env.STREAM_ON_CONNECT !== '0' } = {}) {
+export function build({ rate = Number(process.env.EVENTS_PER_SECOND) || 5, streamOnConnect = process.env.STREAM_ON_CONNECT === '1' } = {}) {
   const server = http.createServer((req, res) => {
     if (req.url === '/health') {
       res.setHeader('content-type', 'application/json');
@@ -32,7 +32,7 @@ export function build({ rate = Number(process.env.EVENTS_PER_SECOND) || 5, strea
       }, 1000 / rate);
     };
     if (streamOnConnect) startStream();
-    // İsteğe bağlı kontrol: {"type":"start"} / {"type":"stop"}
+    // Kontrol: {"type":"start"} akışı başlatır, {"type":"stop"} durdurur
     ws.on('message', (raw) => {
       let msg; try { msg = JSON.parse(raw); } catch { return; }
       if (msg.type === 'start') startStream();

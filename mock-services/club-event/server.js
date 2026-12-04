@@ -28,7 +28,7 @@ export function build() {
     const { clubId, title, description, startTime, capacity } = req.body || {};
     if (!clubId || !title || !description || !startTime || !capacity) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'clubId, title, description, startTime, capacity gerekli' });
     if (!clubs.some((c) => c.id === Number(clubId))) return notFound(reply, 'CLUB');
-    const ev = { id: events.length + 1, clubId: Number(clubId), title, description, startTime, capacity: Number(capacity), category: 'OTHER' };
+    const ev = { id: events.length + 1, clubId: Number(clubId), title, description, startTime, capacity: Number(capacity), category: 'TECHNOLOGY', categories: ['TECHNOLOGY'], categoryConfidence: 0.92 };
     events.push(ev);
     return reply.code(201).send(ev);
   });
