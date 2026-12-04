@@ -4,11 +4,11 @@ import crypto from 'node:crypto';
 export const JWT_SECRET = process.env.JWT_SECRET || 'campushub-dev-secret';
 
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-const sig = (data) => crypto.createHmac('sha256', JWT_SECRET).update(data).digest('base64url');
+const sig = (data) => crypto.createHmac('sha512', JWT_SECRET).update(data).digest('base64url');
 
 export function signToken(payload, expiresInSec = 3600) {
   const body = { ...payload, exp: Math.floor(Date.now() / 1000) + expiresInSec };
-  const data = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(body)}`;
+  const data = `${b64({ alg: 'HS512', typ: 'JWT' })}.${b64(body)}`;
   return `${data}.${sig(data)}`;
 }
 

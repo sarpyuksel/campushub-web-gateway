@@ -8,14 +8,14 @@ Yanıt biçimleri `shared/types/index.ts` ile aynıdır. Etkinliklerde ek olarak
 
 | Servis | Port | Uç noktalar |
 |---|---|---|
-| Auth | 4001 | POST /register, POST /login, GET /me, GET /users/:id |
+| Auth | 4001 | POST /auth/register, POST /auth/login, GET /me, GET /users/:id |
 | Club/Event | 4002 | GET /clubs, GET /clubs/:id, POST /clubs, GET /events, GET /events/:id, POST /events |
 | Registration | 4003 | POST /registrations, GET /registrations (?userId=, ?eventId=), GET /registrations/me, DELETE /registrations/:id |
 | Live (WS) | 4004 | ws://localhost:4004/live |
 
 Her serviste `GET /health` vardır.
 
-Test kullanıcısı: `test@campus.edu` / `123456` (userId 1). JWT sırrı: `JWT_SECRET` (varsayılan `campushub-dev-secret`, gateway ile aynı olmalı). Korumalı uç noktalar `Authorization: Bearer <token>` ister.
+Test kullanıcısı: `test@campus.edu` / `123456` (userId 1). JWT sırrı: `JWT_SECRET` (varsayılan `campushub-dev-secret`, gateway ile aynı olmalı). Token'lar HS512 ile imzalanır ve payload'da `sub`, `userId`, `name`, `role` bulunur (Grup 2 sözleşmesi). Korumalı uç noktalar `Authorization: Bearer <token>` ister.
 
 **Registration, club-event'e bağlıdır:** Kayıt isteği gelince etkinliği `EVENT_URL` adresindeki club-event servisine sorar (varsayılan `http://localhost:4002`). Etkinlik yoksa 404 `EVENT_NOT_FOUND`, kapasite doluysa 409 `EVENT_FULL`, club-event'e ulaşılamıyorsa 503 `SERVICE_UNAVAILABLE` döner. Bu yüzden önce club-event açık olmalıdır. Sonradan eklenen etkinliklere de kayıt olunabilir. Kapasite, o etkinliğin `REGISTERED` kayıt sayısıyla karşılaştırılır.
 

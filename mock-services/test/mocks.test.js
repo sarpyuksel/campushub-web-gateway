@@ -7,14 +7,19 @@ import { build as live } from '../live-ws/server.js';
 import { signToken } from '../shared/common.js';
 import { WebSocket } from 'ws';
 
-const login = async (a) => (await a.inject({ method: 'POST', url: '/login', payload: { email: 'test@campus.edu', password: '123456' } })).json();
+const login = async (a) => (await a.inject({ method: 'POST', url: '/auth/login', payload: { email: 'test@campus.edu', password: '123456' } })).json();
 
 test('auth: login LoginResponse döner, yanlış şifre 401', async () => {
   const a = auth();
   const body = await login(a);
   assert.equal(typeof body.token, 'string');
   assert.equal(body.userId, 1);
-  const bad = await a.inject({ method: 'POST', url: '/login', payload: { email: 'x', password: 'y' } });
+  // Gateway sozlesmesi: HS512 imza, payload'da userId
+  const [h, p] = body.token.split('.').slice(0, 2).map((s) => JSON.parse(Buffer.from(s, 'base64url').toString()));
+  assert.equal(h.alg, 'HS512');
+  assert.equal(p.userId, 1);
+  assert.equal(p.sub, 1);
+  const bad = await a.inject({ method: 'POST', url: '/auth/login', payload: { email: 'x', password: 'y' } });
   assert.equal(bad.statusCode, 401);
   assert.equal(bad.json().error, 'INVALID_CREDENTIALS');
 });
@@ -22,10 +27,10 @@ test('auth: login LoginResponse döner, yanlış şifre 401', async () => {
 test('auth: register UserResponse döner, aynı e-posta 409', async () => {
   const a = auth();
   const p = { name: 'A', email: 'a@a.com', password: '1' };
-  const ok = await a.inject({ method: 'POST', url: '/register', payload: p });
+  const ok = await a.inject({ method: 'POST', url: '/auth/register', payload: p });
   assert.equal(ok.statusCode, 201);
   assert.deepEqual(Object.keys(ok.json()).sort(), ['email', 'id', 'name', 'role']);
-  assert.equal((await a.inject({ method: 'POST', url: '/register', payload: p })).statusCode, 409);
+  assert.equal((await a.inject({ method: 'POST', url: '/auth/register', payload: p })).statusCode, 409);
 });
 
 test('club-event: alanlar tiplere uygun, 404', async () => {
@@ -49,7 +54,7 @@ async function setup() {
   await ev.listen({ port: 0, host: '127.0.0.1' });
   const eventUrl = `http://127.0.0.1:${ev.server.address().port}`;
   const r = reg({ eventUrl });
-  const h = { authorization: `Bearer ${signToken({ sub: 1 })}` };
+  const h = { authorization: `Bearer ${signToken({ sub: 1, userId: 1 })}` };
   const post = (eventId, userId = 1) => r.inject({ method: 'POST', url: '/registrations', headers: h, payload: { userId, eventId } });
   return { ev, r, h, post, eventUrl };
 }
