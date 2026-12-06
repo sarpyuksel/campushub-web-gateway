@@ -1,6 +1,8 @@
 ﻿import Fastify, { FastifyError } from 'fastify';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
 import { config } from './config';
 import { registerGatewayRoutes } from './routes/gatewayRoutes';
 import { HealthResponse } from '../../shared/types';
@@ -13,6 +15,35 @@ async function start() {
     secret: config.jwtSecret,
     sign: { algorithm: config.jwtAlgorithm },
     verify: { algorithms: [config.jwtAlgorithm] },
+  });
+
+  // OpenAPI semasi rotalardan once kaydedilmeli: swagger, rota tanimlarini onRoute ile toplar
+  await app.register(swagger, {
+    openapi: {
+      openapi: '3.0.3',
+      info: {
+        title: 'CampusHub API Gateway',
+        description: 'CampusHub mikroservisleri için merkezi API Gateway dokümantasyonu',
+        version: '1.0.0',
+      },
+      components: {
+        securitySchemes: {
+          bearerAuth: {
+            type: 'http',
+            scheme: 'bearer',
+            bearerFormat: 'JWT',
+          },
+        },
+      },
+    },
+  });
+
+  await app.register(swaggerUi, {
+    routePrefix: '/docs',
+    uiConfig: {
+      docExpansion: 'list',
+      deepLinking: false,
+    },
   });
 
   app.setNotFoundHandler((request, reply) => {
@@ -45,18 +76,38 @@ async function start() {
     });
   });
 
-  app.get('/health', async (): Promise<HealthResponse> => {
-    return {
-      status: 'UP',
-      service: 'api-gateway',
-      version: '1.0.0',
-    };
-  });
+  app.get(
+    '/health',
+    {
+      schema: {
+        tags: ['System'],
+        summary: 'Gateway sağlık kontrolü',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              status: { type: 'string' },
+              service: { type: 'string' },
+              version: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+    async (): Promise<HealthResponse> => {
+      return {
+        status: 'UP',
+        service: 'api-gateway',
+        version: '1.0.0',
+      };
+    }
+  );
 
   await registerGatewayRoutes(app);
 
   await app.listen({ port: config.port, host: '0.0.0.0' });
   console.log(`Gateway ayakta: http://localhost:${config.port}/health`);
+  console.log(`Swagger arayüzü: http://localhost:${config.port}/docs`);
 }
 
 start().catch((err) => {
