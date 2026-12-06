@@ -2,19 +2,26 @@ import { FastifyInstance } from 'fastify';
 import '@fastify/websocket';
 import { WebSocket, RawData } from 'ws';
 import { config } from '../config';
+import { createVerifyJwt } from '../middleware/auth';
 
 const MAX_PENDING_MESSAGES = 100;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
-function extractToken(queryToken?: string, authHeader?: string): string | null {
+function extractWsToken(queryToken?: string, authHeader?: string): string | undefined {
   if (queryToken && queryToken.trim().length > 0) {
     return queryToken.trim();
   }
   if (authHeader && /^Bearer\s+/i.test(authHeader)) {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    return token.length > 0 ? token : null;
+    return token.length > 0 ? token : undefined;
   }
-  return null;
+  return undefined;
 }
+
+const verifyWsJwt = createVerifyJwt((req) => {
+  const query = req.query as { token?: string } | undefined;
+  return extractWsToken(query?.token, req.headers.authorization);
+});
 
 function toSafeCloseCode(code: number): number {
   if (code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 && code !== 1015) {
@@ -29,38 +36,17 @@ export async function registerWsRoutes(app: FastifyInstance) {
     {
       websocket: true,
       schema: { hide: true },
-      preValidation: async (req, reply) => {
-        const token = extractToken(req.query.token, req.headers.authorization);
-
-        if (!token) {
-          req.log.warn({ reason: 'MISSING_TOKEN' }, 'WebSocket JWT dogrulamasi basarisiz');
-          return reply.status(401).send({
-            error: 'UNAUTHORIZED',
-            message: 'Geçersiz veya eksik JWT token.',
-          });
-        }
-
-        try {
-          req.user = app.jwt.verify<typeof req.user>(token);
-        } catch (err) {
-          // Sadece hata nedeni loglanir; token / Authorization header asla loglanmaz
-          const e = err as { code?: string; message?: string };
-          req.log.warn(
-            { reason: e.code ?? 'UNKNOWN', detail: e.message },
-            'WebSocket JWT dogrulamasi basarisiz'
-          );
-          return reply.status(401).send({
-            error: 'UNAUTHORIZED',
-            message: 'Geçersiz veya eksik JWT token.',
-          });
-        }
-      },
+      preValidation: [verifyWsJwt],
     },
     (socket, req) => {
-      const token = extractToken(req.query.token, req.headers.authorization);
-      if (!token) {
-        socket.close(1008, 'Unauthorized: missing token');
-        return;
+      const exp = req.user?.exp;
+      let msUntilExpiry: number | undefined;
+      if (typeof exp === 'number') {
+        msUntilExpiry = exp * 1000 - Date.now();
+        if (msUntilExpiry <= 0) {
+          socket.close(1008, 'Token expired');
+          return;
+        }
       }
 
       const upstreamUrl = config.services.liveDataWs;
@@ -69,9 +55,6 @@ export async function registerWsRoutes(app: FastifyInstance) {
       let isAlive = true;
 
       const upstream = new WebSocket(upstreamUrl, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
         handshakeTimeout: config.requestTimeoutMs,
       });
 
@@ -82,6 +65,8 @@ export async function registerWsRoutes(app: FastifyInstance) {
           upstream.terminate();
         }
       };
+
+      let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
       const heartbeat = setInterval(() => {
         if (socket.readyState !== WebSocket.OPEN) {
@@ -100,15 +85,31 @@ export async function registerWsRoutes(app: FastifyInstance) {
       }, config.wsHeartbeatMs);
       heartbeat.unref?.();
 
-      const stopHeartbeat = () => {
+      const stopTimers = () => {
         clearInterval(heartbeat);
+        if (expiryTimer !== undefined) {
+          clearTimeout(expiryTimer);
+          expiryTimer = undefined;
+        }
         pendingMessages.length = 0;
       };
 
       const cleanupClientResources = () => {
-        stopHeartbeat();
+        stopTimers();
         closeUpstream();
       };
+
+      if (msUntilExpiry !== undefined && msUntilExpiry <= MAX_TIMEOUT_MS) {
+        expiryTimer = setTimeout(() => {
+          req.log.info('WebSocket JWT suresi doldu, baglanti 1008 ile kapatiliyor');
+          clientClosed = true;
+          cleanupClientResources();
+          if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+            socket.close(1008, 'Token expired');
+          }
+        }, msUntilExpiry);
+        expiryTimer.unref?.();
+      }
 
       socket.on('pong', () => {
         isAlive = true;
@@ -134,7 +135,7 @@ export async function registerWsRoutes(app: FastifyInstance) {
       });
 
       upstream.on('error', (err) => {
-        stopHeartbeat();
+        stopTimers();
         if (clientClosed) return;
         req.log.error({ err, upstreamUrl }, 'Upstream WebSocket connection failed');
         if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
@@ -143,7 +144,7 @@ export async function registerWsRoutes(app: FastifyInstance) {
       });
 
       upstream.on('close', (code, reason) => {
-        stopHeartbeat();
+        stopTimers();
         if (socket.readyState === WebSocket.OPEN) {
           socket.close(toSafeCloseCode(code), reason.toString());
         }
