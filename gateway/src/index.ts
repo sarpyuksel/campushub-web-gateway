@@ -10,7 +10,10 @@ import { HealthResponse } from '../../shared/types';
 async function start() {
   const app = Fastify({ logger: true });
 
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
   await app.register(jwt, {
     secret: config.jwtSecret,
     sign: { algorithm: config.jwtAlgorithm },
