@@ -3,12 +3,33 @@ import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
+import websocket from '@fastify/websocket';
 import { config } from './config';
 import { registerGatewayRoutes } from './routes/gatewayRoutes';
+import { registerWsRoutes } from './routes/wsRoutes';
 import { HealthResponse } from '../../shared/types';
 
+function redactTokenInUrl(url?: string): string | undefined {
+  if (!url) return url;
+  return url.replace(/([?&]token=)[^&]*/gi, '$1[REDACTED]');
+}
+
 async function start() {
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: {
+      serializers: {
+        req(request) {
+          return {
+            method: request.method,
+            url: redactTokenInUrl(request.url),
+            host: request.host,
+            remoteAddress: request.ip,
+            remotePort: request.socket?.remotePort,
+          };
+        },
+      },
+    },
+  });
 
   await app.register(cors, { origin: true });
   await app.register(jwt, {
@@ -16,6 +37,7 @@ async function start() {
     sign: { algorithm: config.jwtAlgorithm },
     verify: { algorithms: [config.jwtAlgorithm] },
   });
+  await app.register(websocket);
 
   // OpenAPI semasi rotalardan once kaydedilmeli: swagger, rota tanimlarini onRoute ile toplar
   await app.register(swagger, {
@@ -104,10 +126,12 @@ async function start() {
   );
 
   await registerGatewayRoutes(app);
+  await registerWsRoutes(app);
 
   await app.listen({ port: config.port, host: '0.0.0.0' });
   console.log(`Gateway ayakta: http://localhost:${config.port}/health`);
   console.log(`Swagger arayüzü: http://localhost:${config.port}/docs`);
+  console.log(`WebSocket akışı: ws://localhost:${config.port}/ws/stream`);
 }
 
 start().catch((err) => {
