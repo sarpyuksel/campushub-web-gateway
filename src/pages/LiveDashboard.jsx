@@ -191,7 +191,7 @@ export default function LiveDashboard({ isAuthenticated, getEventTitle, setNotic
       <section style={styles.card}>
         <div style={styles.cardHeader}>
           <div>
-            <h2 style={styles.h2}>Canlı Etkinlik ve Aktivite Paneli</h2>
+            <h2 style={styles.h2}>Canlı Log Akışı</h2>
             <div style={styles.mutedSmall}>
               Bağlantı Durumu: <strong>{wsStatus}</strong> • Akış:{' '}
               <strong>{isStreaming ? 'Aktif' : 'Durduruldu'}</strong> • Kaynak:{' '}
@@ -214,11 +214,11 @@ export default function LiveDashboard({ isAuthenticated, getEventTitle, setNotic
 
         <div style={styles.statsGrid}>
           <div style={styles.statBox}>
-            <div style={styles.statLabel}>İşlenen Toplam Olay</div>
+            <div style={styles.statLabel}>İşlenen Toplam Log</div>
             <div style={styles.statValue}>{liveStats.total}</div>
           </div>
           <div style={styles.statBox}>
-            <div style={styles.statLabel}>Saniyedeki Olay</div>
+            <div style={styles.statLabel}>Saniyedeki Log</div>
             <div style={styles.statValue}>{liveStats.eventsPerSec}</div>
           </div>
           <div style={styles.statBox}>
@@ -242,12 +242,12 @@ export default function LiveDashboard({ isAuthenticated, getEventTitle, setNotic
 
       <section style={styles.card}>
         <div style={styles.cardHeader}>
-          <h3 style={styles.h2}>Son Canlı İşlemler ({liveEvents.length})</h3>
+          <h3 style={styles.h2}>Son Canlı Log Kayıtları ({liveEvents.length})</h3>
         </div>
 
         {liveEvents.length === 0 ? (
           <p style={styles.emptyText}>
-            Henüz canlı olay akışı başlamadı. Verileri görmek için <strong>Canlı Akışı Başlat</strong>{' '}
+            Henüz canlı log akışı başlamadı. Verileri görmek için <strong>Canlı Akışı Başlat</strong>{' '}
             butonuna tıklayın.
           </p>
         ) : (

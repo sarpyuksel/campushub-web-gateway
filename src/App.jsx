@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import Login from './pages/Login';
 import Home from './pages/Home';
+import MyEvents from './pages/MyEvents';
 import EventDetail from './pages/EventDetail';
 import LiveDashboard from './pages/LiveDashboard';
+import Profile from './pages/Profile';
 import {
   apiRequest,
   TOKEN_KEY,
@@ -12,11 +14,33 @@ import {
 } from './utils/api';
 import { FONT_FAMILY, styles } from './styles/theme';
 
+function getProfileMetaKey(userId) {
+  return `campushub_profile_meta_${userId}`;
+}
+
+function applyProfileOverrides(baseUser) {
+  if (!baseUser || !baseUser.id) return baseUser;
+  try {
+    const rawMeta = localStorage.getItem(getProfileMetaKey(baseUser.id));
+    if (!rawMeta) return baseUser;
+    const meta = JSON.parse(rawMeta);
+    return {
+      ...baseUser,
+      name: meta.name || baseUser.name,
+      avatar: typeof meta.avatar === 'string' ? meta.avatar : baseUser.avatar || '',
+      passwordUpdatedAt: meta.passwordUpdatedAt || baseUser.passwordUpdatedAt || '',
+    };
+  } catch {
+    return baseUser;
+  }
+}
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '');
   const [user, setUser] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+      const parsed = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
+      return applyProfileOverrides(parsed);
     } catch {
       return null;
     }
@@ -58,12 +82,12 @@ export default function App() {
           return;
         }
 
-        const verifiedUser = {
+        const verifiedUser = applyProfileOverrides({
           id: me.id,
           name: me.name || 'Öğrenci',
           email: me.email,
           role: me.role,
-        };
+        });
         setToken(savedToken);
         setUser(verifiedUser);
         localStorage.setItem(USER_KEY, JSON.stringify(verifiedUser));
@@ -160,11 +184,34 @@ export default function App() {
   }
 
   function handleLoginSuccess(newToken, verifiedUser) {
+    const hydratedUser = applyProfileOverrides(verifiedUser);
+    localStorage.setItem(USER_KEY, JSON.stringify(hydratedUser));
     setToken(newToken);
-    setUser(verifiedUser);
+    setUser(hydratedUser);
     setAuthChecking(false);
     setNotice(null);
     setView('home');
+  }
+
+  function handleUpdateProfile(updates) {
+    if (!user || !user.id) return false;
+    try {
+      const nextUser = { ...user, ...updates };
+      const metaKey = getProfileMetaKey(user.id);
+      const prevMeta = JSON.parse(localStorage.getItem(metaKey) || '{}');
+      const nextMeta = { ...prevMeta, ...updates };
+
+      localStorage.setItem(metaKey, JSON.stringify(nextMeta));
+      localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
+      setUser(nextUser);
+      return true;
+    } catch {
+      setNotice({
+        type: 'error',
+        message: 'Tarayıcı depolama alanı dolu olduğu için profil değişikliği kaydedilemedi.',
+      });
+      return false;
+    }
   }
 
   function getClubName(clubId) {
@@ -440,6 +487,8 @@ export default function App() {
     );
   }
 
+  const activeRegCount = myRegs.filter((r) => r.status === 'REGISTERED').length;
+
   return (
     <div style={effectiveView === 'auth' ? styles.authPage : styles.page}>
       <header style={styles.header}>
@@ -462,6 +511,12 @@ export default function App() {
                   Ana Sayfa
                 </button>
                 <button
+                  style={effectiveView === 'myEvents' ? styles.navActiveBtn : styles.navBtn}
+                  onClick={() => navigateTo('myEvents')}
+                >
+                  {activeRegCount > 0 ? `Etkinliklerim (${activeRegCount})` : 'Etkinliklerim'}
+                </button>
+                <button
                   style={effectiveView === 'dashboard' ? styles.navActiveBtn : styles.navBtn}
                   onClick={() => {
                     navigateTo('dashboard');
@@ -472,7 +527,13 @@ export default function App() {
                     }
                   }}
                 >
-                  Canlı Dashboard
+                  Canlı Log
+                </button>
+                <button
+                  style={effectiveView === 'profile' ? styles.navActiveBtn : styles.navBtn}
+                  onClick={() => navigateTo('profile')}
+                >
+                  Profilim
                 </button>
               </nav>
             )}
@@ -480,9 +541,33 @@ export default function App() {
 
           {isAuthenticated && !authChecking ? (
             <div style={styles.navRow}>
-              <span style={styles.userPill}>
+              <button
+                type="button"
+                style={{
+                  ...styles.userPill,
+                  border: '1px solid rgba(255,255,255,0.22)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                }}
+                onClick={() => navigateTo('profile')}
+                title="Profilime Git"
+              >
+                {user.avatar && (
+                  <img
+                    src={user.avatar}
+                    alt={user.name}
+                    style={{
+                      width: '1.45rem',
+                      height: '1.45rem',
+                      borderRadius: '999px',
+                      objectFit: 'cover',
+                    }}
+                  />
+                )}
                 <strong>{user.name}</strong>
-              </span>
+              </button>
               <button style={styles.dangerBtn} onClick={() => handleLogout(null)}>
                 Çıkış Yap
               </button>
@@ -542,11 +627,9 @@ export default function App() {
                 getClubName={getClubName}
                 getOccupancyInfo={getOccupancyInfo}
                 onOpenEventDetail={openEventDetail}
-                onCancelRegistration={handleCancelRegistration}
                 onRefreshHome={() => loadHomeData(token, selectedClubId)}
                 onClubCreated={handleClubCreated}
                 onEventCreated={handleEventCreated}
-                actionLoading={actionLoading}
                 setNotice={setNotice}
                 onError={setFromError}
                 onUnauthorized={() =>
@@ -555,6 +638,20 @@ export default function App() {
                     message: 'Oturum süreniz dolmuş, lütfen tekrar giriş yapın.',
                   })
                 }
+              />
+            )}
+
+            {effectiveView === 'myEvents' && (
+              <MyEvents
+                clubs={clubs}
+                events={events}
+                myRegs={myRegs}
+                getClubName={getClubName}
+                getOccupancyInfo={getOccupancyInfo}
+                onOpenEventDetail={openEventDetail}
+                onCancelRegistration={handleCancelRegistration}
+                onGoHome={() => navigateTo('home')}
+                actionLoading={actionLoading}
               />
             )}
 
@@ -575,6 +672,16 @@ export default function App() {
               <LiveDashboard
                 isAuthenticated={isAuthenticated}
                 getEventTitle={getEventTitle}
+                setNotice={setNotice}
+              />
+            )}
+
+            {effectiveView === 'profile' && (
+              <Profile
+                user={user}
+                myRegs={myRegs}
+                onGoMyEvents={() => navigateTo('myEvents')}
+                onUpdateProfile={handleUpdateProfile}
                 setNotice={setNotice}
               />
             )}

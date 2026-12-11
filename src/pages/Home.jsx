@@ -4,11 +4,20 @@ import {
   formatCategory,
   getEventCategories,
   formatConfidence,
-  formatRegStatus,
   formatDateTime,
   isUpcomingEvent,
 } from '../utils/api';
 import { styles } from '../styles/theme';
+
+const CATEGORY_OPTIONS = [
+  { key: 'ALL', label: 'Tüm Kategoriler' },
+  { key: 'TECHNOLOGY', label: 'Teknoloji' },
+  { key: 'ART', label: 'Sanat' },
+  { key: 'SPORT', label: 'Spor' },
+  { key: 'CAREER', label: 'Kariyer' },
+  { key: 'SOCIAL', label: 'Sosyal' },
+  { key: 'OTHER', label: 'Diğer' },
+];
 
 export default function Home({
   token,
@@ -20,15 +29,19 @@ export default function Home({
   getClubName,
   getOccupancyInfo,
   onOpenEventDetail,
-  onCancelRegistration,
   onRefreshHome,
   onClubCreated,
   onEventCreated,
-  actionLoading,
   setNotice,
   onError,
   onUnauthorized,
 }) {
+  // UX Arama ve Filtre state'leri
+  const [clubSearch, setClubSearch] = useState('');
+  const [eventSearch, setEventSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
+  const [onlyAvailable, setOnlyAvailable] = useState(false);
+
   // "+ Kulüp Ekle" form state'leri
   const [isClubFormOpen, setIsClubFormOpen] = useState(false);
   const [clubLoading, setClubLoading] = useState(false);
@@ -189,27 +202,62 @@ export default function Home({
     }
   }
 
-  const activeRegistrations = myRegs.filter((r) => r.status === 'REGISTERED');
-  const visibleClubs = selectedClubId
-    ? clubs.filter((c) => String(c.id) === String(selectedClubId))
-    : clubs;
+  function handleResetEventFilters() {
+    setSelectedClubId('');
+    setEventSearch('');
+    setSelectedCategory('ALL');
+    setOnlyAvailable(false);
+  }
 
-  // Tarihi geçmiş etkinlikleri çıkar ve yakın tarihe göre sırala
+  const activeRegistrations = myRegs.filter((r) => r.status === 'REGISTERED');
+
+  // Kulüp arama filtresi (sayfa sonsuz uzamasın diye kutu içinde filtrelenir)
+  const normalizedClubQuery = clubSearch.trim().toLowerCase();
+  const filteredClubs = clubs.filter((c) => {
+    if (!normalizedClubQuery) return true;
+    const nameMatch = (c.name || '').toLowerCase().includes(normalizedClubQuery);
+    const descMatch = (c.description || '').toLowerCase().includes(normalizedClubQuery);
+    return nameMatch || descMatch;
+  });
+
+  // Etkinlik filtreleme: tarih + arama + AI kategori + müsaitlik
+  const normalizedEventQuery = eventSearch.trim().toLowerCase();
   const upcomingEvents = events
     .filter(isUpcomingEvent)
+    .filter((ev) => {
+      if (selectedCategory !== 'ALL') {
+        const cats = getEventCategories(ev);
+        if (!cats.includes(selectedCategory)) return false;
+      }
+      if (onlyAvailable) {
+        const occ = getOccupancyInfo(ev);
+        if (occ.isFull) return false;
+      }
+      if (normalizedEventQuery) {
+        const titleMatch = (ev.title || '').toLowerCase().includes(normalizedEventQuery);
+        const descMatch = (ev.description || '').toLowerCase().includes(normalizedEventQuery);
+        const clubMatch = getClubName(ev.clubId).toLowerCase().includes(normalizedEventQuery);
+        if (!titleMatch && !descMatch && !clubMatch) return false;
+      }
+      return true;
+    })
     .sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+
+  const hasActiveFilters =
+    Boolean(selectedClubId) ||
+    Boolean(normalizedEventQuery) ||
+    selectedCategory !== 'ALL' ||
+    onlyAvailable;
 
   return (
     <div style={styles.sectionStack}>
       <div style={styles.wideSplitGrid}>
-        {/* SOL KART: KULÜPLER VE + KULÜP EKLE FORMU */}
+        {/* SOL KART: KULÜPLER (ARAMA + KOMPAKT KAYDIRILABİLİR LİSTE) */}
         <section style={styles.card}>
           <div style={styles.cardHeader}>
             <div style={styles.badgeRow}>
               <h2 style={styles.h2}>Kulüpler</h2>
-              <span style={styles.countTag}>
-                {selectedClubId ? '1 seçili' : `${clubs.length} kulüp`}
-              </span>
+              <span style={styles.countTag}>{clubs.length} kulüp</span>
             </div>
 
             <button
@@ -267,43 +315,98 @@ export default function Home({
             </form>
           )}
 
-          <div style={styles.filterRow}>
-            <button
-              style={!selectedClubId ? styles.filterActiveBtn : styles.filterBtn}
-              onClick={() => setSelectedClubId('')}
-            >
-              Tümü
-            </button>
-            {clubs.map((c) => (
-              <button
-                key={c.id}
-                style={String(selectedClubId) === String(c.id) ? styles.filterActiveBtn : styles.filterBtn}
-                onClick={() => setSelectedClubId(String(c.id))}
-              >
-                {c.name}
-              </button>
-            ))}
+          {/* Kulüp Arama ve Seçili Kulüp Temizleme */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginBottom: '0.85rem' }}>
+            <input
+              style={styles.authInput}
+              type="search"
+              placeholder="Kulüp adı veya ilgi alanı ara..."
+              value={clubSearch}
+              onChange={(e) => setClubSearch(e.target.value)}
+            />
+
+            <div style={styles.itemRowBetween}>
+              <span style={styles.mutedSmall}>
+                {selectedClubId
+                  ? `Filtre: ${getClubName(selectedClubId)}`
+                  : 'Etkinliklerini filtrelemek için bir kulübe tıklayın'}
+              </span>
+              {selectedClubId && (
+                <button
+                  type="button"
+                  style={styles.filterActiveBtn}
+                  onClick={() => setSelectedClubId('')}
+                >
+                  Tüm Kulüpleri Göster ✕
+                </button>
+              )}
+            </div>
           </div>
 
-          <div style={styles.stackList}>
-            {visibleClubs.map((c) => (
-              <div key={c.id} style={styles.itemCard}>
-                <div style={styles.itemTitle}>{c.name}</div>
-                <div style={styles.itemDesc}>{c.description || 'Kulüp açıklaması bulunmuyor.'}</div>
-              </div>
-            ))}
-          </div>
+          {/* Sabit Maksimum Yükseklikli Kaydırılabilir Kulüp Listesi */}
+          {filteredClubs.length === 0 ? (
+            <p style={styles.emptyText}>Aramanızla eşleşen kulüp bulunamadı.</p>
+          ) : (
+            <div
+              style={{
+                ...styles.stackList,
+                maxHeight: '26rem',
+                overflowY: 'auto',
+                paddingRight: '0.2rem',
+              }}
+            >
+              {filteredClubs.map((c) => {
+                const isSelected = String(selectedClubId) === String(c.id);
+                return (
+                  <div
+                    key={c.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setSelectedClubId((prev) => (String(prev) === String(c.id) ? '' : String(c.id)))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedClubId((prev) =>
+                          String(prev) === String(c.id) ? '' : String(c.id)
+                        );
+                      }
+                    }}
+                    style={{
+                      ...styles.itemCard,
+                      cursor: 'pointer',
+                      borderColor: isSelected ? '#2563eb' : '#e2e8f0',
+                      backgroundColor: isSelected ? '#eff6ff' : '#f8fafc',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <div style={styles.itemRowBetween}>
+                      <div style={styles.itemTitle}>{c.name}</div>
+                      {isSelected && <span style={styles.countTag}>Seçili</span>}
+                    </div>
+                    <div style={styles.itemDesc}>
+                      {c.description || 'Kulüp açıklaması bulunmuyor.'}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* SAĞ KART: YAKLAŞAN ETKİNLİKLER */}
+        {/* SAĞ KART: YAKLAŞAN ETKİNLİKLER (ARAMA + AI KATEGORİ + MÜSAİTLİK FİLTRESİ) */}
         <section style={styles.card}>
           <div style={styles.cardHeader}>
             <div>
-              <h2 style={styles.h2}>Yaklaşan Etkinlikler</h2>
+              <div style={styles.badgeRow}>
+                <h2 style={styles.h2}>Yaklaşan Etkinlikler</h2>
+                <span style={styles.countTag}>{upcomingEvents.length} etkinlik</span>
+              </div>
               <div style={styles.mutedSmall}>
                 {selectedClubId
-                  ? `${getClubName(selectedClubId)} yaklaşan etkinlikleri listeleniyor`
-                  : 'Tüm kulüplerdeki güncel ve gelecek etkinlikler listeleniyor'}
+                  ? `${getClubName(selectedClubId)} etkinlikleri gösteriliyor`
+                  : 'Tüm kulüplerdeki güncel etkinlikler listeleniyor'}
               </div>
             </div>
             <div style={styles.navRow}>
@@ -316,12 +419,95 @@ export default function Home({
             </div>
           </div>
 
+          {/* UX Arama & Müsaitlik Kontrol Çubuğu */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.65rem',
+              marginBottom: '0.95rem',
+              padding: '0.75rem',
+              borderRadius: '0.65rem',
+              backgroundColor: '#f8fafc',
+              border: '1px solid #e2e8f0',
+            }}
+          >
+            <div style={styles.rowWrap}>
+              <input
+                style={{ ...styles.authInput, flex: '1 1 14rem' }}
+                type="search"
+                placeholder="Etkinlik adı, açıklama veya kulüp ara..."
+                value={eventSearch}
+                onChange={(e) => setEventSearch(e.target.value)}
+              />
+
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  fontSize: '0.84rem',
+                  fontWeight: 500,
+                  color: '#334155',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={onlyAvailable}
+                  onChange={(e) => setOnlyAvailable(e.target.checked)}
+                />
+                Sadece yer olanlar
+              </label>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  style={styles.secondaryBtn}
+                  onClick={handleResetEventFilters}
+                >
+                  Filtreleri Temizle
+                </button>
+              )}
+            </div>
+
+            {/* AI Kategori Filtre Düğmeleri */}
+            <div style={{ ...styles.filterRow, marginBottom: 0 }}>
+              {CATEGORY_OPTIONS.map((cat) => (
+                <button
+                  key={cat.key}
+                  type="button"
+                  style={
+                    selectedCategory === cat.key ? styles.filterActiveBtn : styles.filterBtn
+                  }
+                  onClick={() => setSelectedCategory(cat.key)}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {upcomingEvents.length === 0 ? (
-            <p style={styles.emptyText}>Yaklaşan tarihli etkinlik bulunamadı.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', alignItems: 'flex-start' }}>
+              <p style={styles.emptyText}>Seçili filtrelere uygun yaklaşan etkinlik bulunamadı.</p>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  style={styles.secondaryBtn}
+                  onClick={handleResetEventFilters}
+                >
+                  Tüm Etkinlikleri Göster
+                </button>
+              )}
+            </div>
           ) : (
             <div style={styles.eventsGrid}>
               {upcomingEvents.map((ev) => {
-                const isRegistered = activeRegistrations.some((r) => Number(r.eventId) === Number(ev.id));
+                const isRegistered = activeRegistrations.some(
+                  (r) => Number(r.eventId) === Number(ev.id)
+                );
                 const occ = getOccupancyInfo(ev);
                 const categories = getEventCategories(ev);
                 const confidenceText = formatConfidence(ev.categoryConfidence ?? ev.confidence);
@@ -377,55 +563,6 @@ export default function Home({
           )}
         </section>
       </div>
-
-      {/* ALT KART: KAYITLI OLDUĞUM ETKİNLİKLER */}
-      <section style={styles.card}>
-        <div style={styles.cardHeader}>
-          <h2 style={styles.h2}>Kayıtlı Olduğum Etkinlikler ({activeRegistrations.length})</h2>
-        </div>
-
-        {activeRegistrations.length === 0 ? (
-          <p style={styles.emptyText}>Henüz aktif bir etkinlik kaydınız bulunmuyor.</p>
-        ) : (
-          <div style={styles.regsGrid}>
-            {activeRegistrations.map((reg) => {
-              const matchedEvent = events.find((e) => Number(e.id) === Number(reg.eventId));
-              return (
-                <div key={reg.registrationId} style={styles.itemCard}>
-                  <div style={styles.itemRowBetween}>
-                    <div>
-                      <div style={styles.badgeRow}>
-                        <span style={styles.itemTitle}>
-                          {matchedEvent ? matchedEvent.title : `Etkinlik #${reg.eventId}`}
-                        </span>
-                        <span style={styles.successBadge}>{formatRegStatus(reg.status)}</span>
-                      </div>
-                      {matchedEvent && (
-                        <div style={styles.itemMeta}>
-                          <div>
-                            <strong>Kulüp:</strong> {getClubName(matchedEvent.clubId)}
-                          </div>
-                          <div>
-                            <strong>Tarih:</strong> {formatDateTime(matchedEvent.startTime)}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <button
-                      style={styles.dangerBtn}
-                      disabled={actionLoading}
-                      onClick={() => onCancelRegistration(reg.registrationId, reg.eventId)}
-                    >
-                      {actionLoading ? 'İşleniyor...' : 'Kaydı İptal Et'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
 
       {/* YENİ ETKİNLİK EKLEME PENCERESİ (KATEGORİ AI TARAFINDAN BELİRLENİR) */}
       {isCreateModalOpen && (
